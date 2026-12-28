@@ -73,3 +73,19 @@ if command -v ffprobe >/dev/null 2>&1; then
 else
   echo "ffprobe not on runner; inspect the artifact locally"
 fi
+
+# Two stills, base64'd into the public job log, so the recording can be checked
+# without an authenticated artifact download.
+if command -v ffmpeg >/dev/null 2>&1; then
+  for t in 4 14; do
+    ffmpeg -y -v error -ss "$t" -i "$OUT" -frames:v 1 -vf scale=720:-1 -q:v 4 "/tmp/frame_${t}s.jpg" || true
+    if [ -f "/tmp/frame_${t}s.jpg" ]; then
+      echo "== FRAME ${t}s BASE64 BEGIN"
+      base64 -w0 "/tmp/frame_${t}s.jpg"
+      echo
+      echo "== FRAME ${t}s BASE64 END"
+    fi
+  done
+else
+  echo "ffmpeg not on runner; no stills"
+fi
