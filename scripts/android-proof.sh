@@ -2,14 +2,12 @@
 # Runs on the GitHub runner with the emulator already booted by
 # ReactiveCircus/android-emulator-runner. Pure adb, no LLM, no keys.
 #
-# Take 2 changes, both aimed at the two defects seen in take 1:
-#  - taps are sent as `input swipe x y x y 80`, i.e. a press held for exactly
-#    80 ms. A plain `input tap` on a slow emulator can stretch the gap between
-#    the down and the up into a long press, which is what popped the menus.
-#  - the display is set to 540x960 before recording, so screenrecord captures
-#    native pixels with no scaling and the software renderer has ~4.5x fewer
-#    pixels to push. Every screen change gets a settle pause, and no more than
-#    one action is issued per 1.5-2 s.
+# Take 3: same display (540x960), same 80 ms swipe-taps and pacing as take 2,
+# which gave clean taps and 6.7 fps. The one change is the dialer: take 2's
+# digits never landed because the Phone app opens on its Favourites tab with
+# the keypad behind a floating button, so the digit labels were not on screen.
+# type_number.py opens the keypad, prints the live UI tree so the key labels
+# are visible in the log, taps the digits and then reads the number field back.
 set -uo pipefail
 
 OUT=android-proof.mp4
@@ -38,7 +36,7 @@ sleep 3
 
 echo "== start recording"
 adb shell rm -f "$DEV" || true
-adb shell screenrecord --bit-rate 4000000 --time-limit 45 "$DEV" &
+adb shell screenrecord --bit-rate 4000000 --time-limit 40 "$DEV" &
 REC=$!
 sleep 3
 
@@ -46,8 +44,7 @@ echo "== tap test: single tap on the home-screen Phone icon"
 python3 scripts/tap_text.py Phone
 sleep 3
 if python3 scripts/tap_text.py --check-menu; then echo "TAP_TEST_CLEAN"; else echo "TAP_TEST_MENU_PRESENT"; fi
-adb shell input keyevent KEYCODE_HOME || true
-sleep 2
+sleep 1
 
 echo "== Settings, then scroll the list"
 adb shell am start -W -a android.intent.action.MAIN -n com.android.settings/.Settings >/dev/null 2>&1 || true
@@ -57,13 +54,8 @@ sleep 2
 adb shell input swipe 270 720 270 320 600 || true
 sleep 2
 
-echo "== Dialer, then type 987 654"
-adb shell monkey -p com.android.dialer -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 \
-  || adb shell am start -a android.intent.action.DIAL >/dev/null 2>&1 || true
-sleep 3
-python3 scripts/tap_text.py 9 8 7 6 5 4 --gap 1.4
-sleep 2
-if python3 scripts/tap_text.py --check-menu; then echo "DIALER_CLEAN"; else echo "DIALER_MENU_PRESENT"; fi
+echo "== Dialer, keypad, type 987 654"
+python3 scripts/type_number.py 987654
 sleep 1
 
 echo "== stop recording"
