@@ -6,11 +6,25 @@ set -uo pipefail
 OUT=android-proof.mp4
 DEV=/sdcard/android-proof.mp4
 
+# The runner image has no ffmpeg and no ffprobe, and the proof needs both: ffprobe for the
+# stream facts, ffmpeg for the two still frames in the log.
+if ! command -v ffprobe >/dev/null 2>&1; then
+  echo "== installing ffmpeg"
+  sudo apt-get update -qq >/dev/null 2>&1 || true
+  sudo apt-get install -y -qq ffmpeg >/dev/null 2>&1 || echo "ffmpeg install failed"
+fi
+command -v ffprobe >/dev/null 2>&1 && echo "ffprobe present" || echo "ffprobe still missing"
+
 echo "== device"
 adb wait-for-device
 adb shell getprop ro.build.version.release
 adb shell wm size
 adb shell wm density
+
+echo "== packages"
+for p in com.android.settings com.android.dialer com.android.calculator2 com.google.android.calculator com.android.contacts; do
+  if adb shell pm list packages "$p" 2>/dev/null | grep -q "$p"; then echo "found $p"; else echo "missing $p"; fi
+done
 
 # Unlock / dismiss keyguard so the recording shows the launcher, not a lock screen.
 adb shell input keyevent KEYCODE_WAKEUP || true
@@ -34,38 +48,40 @@ sleep 1
 adb shell input keyevent KEYCODE_BACK || true
 sleep 1
 
-echo "== interaction 2: 7 + 8 = on the stock calculator"
-CALC=""
-for p in com.android.calculator2 com.google.android.calculator; do
-  if adb shell monkey -p "$p" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; then CALC="$p"; break; fi
-done
-echo "calculator package: ${CALC:-none}"
-if [ -n "$CALC" ]; then
-  sleep 3
-  python3 scripts/tap_text.py 7 || true
-  python3 scripts/tap_text.py + || true
-  python3 scripts/tap_text.py 8 || true
-  python3 scripts/tap_text.py = || true
-  sleep 2
-fi
+echo "== interaction 2: open the dialer and type a number"
+# api-30 default has no calculator package, so the second interaction is the dialer, which
+# AOSP does ship. tap_text presses the keypad by label; input text is the fallback that types
+# into whatever field has focus.
+adb shell am start -W -a android.intent.action.DIAL -d tel: >/dev/null 2>&1 || adb shell am start -W -a android.intent.action.DIAL >/dev/null 2>&1 || true
+sleep 3
+for d in 9 8 7; do python3 scripts/tap_text.py "$d" || true; sleep 1; done
+adb shell input text 654 || true
+sleep 2
+adb shell input keyevent KEYCODE_BACK || true
+sleep 1
 
 echo "== stop recording"
-# SIGINT is what makes screenrecord finalise the mp4 header. Try pidof, then
-# pkill/killall, and if none of them work just wait for the 60 s time-limit to
-# expire so the file is always valid.
-adb shell 'kill -2 $(pidof screenrecord)' 2>/dev/null || true
-adb shell pkill -INT screenrecord 2>/dev/null || true
-adb shell killall -INT screenrecord 2>/dev/null || true
-for i in $(seq 1 70); do
-  if [ -z "$(adb shell pidof screenrecord 2>/dev/null | tr -d '\r')" ]; then break; fi
+# A file pulled while screenrecord is still writing has no moov atom, and that image has no
+# pidof. Send SIGINT to the pid ps reports, then poll ps until it is gone; the 60 s time limit
+# finalises the file on its own if the signal never lands.
+adb shell 'for p in $(ps -A -o PID,NAME | grep screenrecord | awk "{print \$1}"); do kill -2 $p; done' 2>/dev/null || true
+for i in $(seq 1 75); do
+  if ! adb shell 'ps -A -o NAME' 2>/dev/null | grep -q screenrecord; then break; fi
   sleep 1
 done
+sleep 3
 wait $REC_HOST_PID 2>/dev/null || true
 sleep 2
 
 echo "== pull"
 adb pull "$DEV" "$OUT"
 ls -l "$OUT"
+for i in 1 2 3 4; do
+  if ffprobe -v error -select_streams v:0 -show_entries stream=width,height "$OUT" >/dev/null 2>&1; then break; fi
+  echo "== the file has no header yet, waiting 15 s and pulling again"
+  sleep 15
+  adb pull "$DEV" "$OUT" || true
+done
 if command -v ffprobe >/dev/null 2>&1; then
   ffprobe -v error -select_streams v:0 \
     -show_entries stream=width,height,r_frame_rate,avg_frame_rate,nb_frames:format=duration \
